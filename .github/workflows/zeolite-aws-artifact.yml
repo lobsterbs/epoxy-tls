@@ -1,0 +1,104 @@
+name: zeolite-aws-artifact
+
+on:
+  push:
+    branches: [aws-wasm]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: build the aws-lc wasm transport artifact (post-quantum) for the engine
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: fetch pinned rustls and apply patches (fuzz=0)
+        run: sh tools/apply-rustls.sh
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: install wasm-bindgen
+        uses: jetli/wasm-bindgen-action@v0.2.0
+        with:
+          version: "0.2.100"
+
+      - name: setup binaryen (wasm-opt)
+        uses: Aandreba/setup-binaryen@v1.0.0
+        with:
+          token: ${{ github.token }}
+
+      - name: install zig 0.14.1 and the wasm32 C tool shim
+        run: |
+          set -e
+          curl -fsSL https://ziglang.org/download/0.14.1/zig-linux-x86_64-0.14.1.tar.xz -o /tmp/zig.tar.xz
+          mkdir -p /opt/zig /opt/zbins
+          tar -xJf /tmp/zig.tar.xz -C /opt/zig --strip-components=1
+          cat > /opt/zbins/ztool <<'SHIM'
+          #!/usr/bin/env python3
+          import os, sys, subprocess
+          ZIG = "/opt/zig/zig"
+          argv = sys.argv[1:]
+          name = os.path.basename(sys.argv[0])
+          def map_triple(t):
+              return {"x86_64-unknown-linux-gnu": "x86_64-linux-gnu",
+                      "wasm32-unknown-unknown": "wasm32-wasi"}.get(t, t)
+          if name in ("ar", "ranlib"):
+              cmd = [ZIG, "ar" if name == "ar" else "ranlib"] + argv
+          else:
+              cmd = [ZIG, "cc"]
+              skip = False
+              for a in argv:
+                  if skip:
+                      skip = False
+                      continue
+                  if a == "--target":
+                      skip = True
+                      continue
+                  if a.startswith("--target="):
+                      cmd.append("--target=" + map_triple(a.split("=", 1)[1]))
+                      continue
+                  if a.startswith("-ffile-prefix-map") or a.startswith("-fdebug-prefix-map"):
+                      continue
+                  cmd.append(a)
+          res = subprocess.run(cmd)
+          sys.exit(res.returncode)
+          SHIM
+          chmod +x /opt/zbins/ztool
+          ln -sf ztool /opt/zbins/cc
+          ln -sf ztool /opt/zbins/clang
+          ln -sf ztool /opt/zbins/gcc
+          ln -sf ztool /opt/zbins/ar
+          ln -sf ztool /opt/zbins/ranlib
+          echo "PATH=/opt/zbins:$PATH" >> "$GITHUB_ENV"
+          echo "CC_wasm32_unknown_unknown=/opt/zbins/cc" >> "$GITHUB_ENV"
+          echo "AR_wasm32_unknown_unknown=/opt/zbins/ar" >> "$GITHUB_ENV"
+          echo "RANLIB_wasm32_unknown_unknown=/opt/zbins/ranlib" >> "$GITHUB_ENV"
+
+      - name: build the full aws variant (RELEASE=1, aws-lc-rs provider, X25519MLKEM768 first)
+        working-directory: client
+        run: RELEASE=1 bash build.sh --features aws
+
+      - name: glue carries the identity seam
+        run: grep -q "identity" client/pkg/epoxy.js
+
+      - name: artifact digests
+        working-directory: client/pkg
+        run: |
+          sha256sum epoxy.js epoxy.wasm | tee ../SHA256SUMS
+
+      - name: upload the pinned aws engine release
+        uses: ncipollo/release-action@v1
+        with:
+          tag: zeolite-aws
+          name: "engine transport artifact (aws-lc wasm, post-quantum hybrid)"
+          artifacts: "client/pkg/epoxy.js,client/pkg/epoxy.wasm,client/SHA256SUMS"
+          allowUpdates: true
+          replacesAssets: true
+          body: "Full epoxy transport built from the aws-wasm head with the lyrebird patches applied and the aws-lc-rs provider arm (build.sh --features aws): offers X25519MLKEM768 first. Consumed by the Xylene Dockerfile pinned by sha256; epoxy.js/epoxy.wasm shipped as a pair. Deliberately a separate tag from the rolling ring 'zeolite' release, which Zeolite CI keeps consuming."
