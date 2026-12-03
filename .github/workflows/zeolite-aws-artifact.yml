@@ -97,6 +97,7 @@ jobs:
         uses: ncipollo/release-action@v1
         with:
           tag: zeolite-aws
+          commit: ${{ github.sha }}
           name: "engine transport artifact (aws-lc wasm, post-quantum hybrid)"
           artifacts: "client/pkg/epoxy.js,client/pkg/epoxy.wasm,client/SHA256SUMS"
           allowUpdates: true
