@@ -1,4 +1,6 @@
 mod js;
+#[cfg(all(feature = "aws", target_arch = "wasm32"))]
+mod libc_shim;
 mod rustls;
 pub use js::*;
 use js_sys::Uint8Array;
